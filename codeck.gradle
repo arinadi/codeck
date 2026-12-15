@@ -1,0 +1,35 @@
+// Codeck's app id and launcher name (see CODECK.md). Without codeck.properties the build stays DroidDeck's.
+def identityFile = rootProject.file('codeck.properties')
+if (identityFile.isFile()) {
+    def identity = new Properties()
+    identityFile.withInputStream { identity.load(it) }
+    def appId = identity.getProperty('codeck.applicationId')?.trim()
+    def appName = identity.getProperty('codeck.appName')?.trim()
+    if (!(appId ==~ /[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+/)) {
+        throw new GradleException("codeck.properties: codeck.applicationId '${appId}' is not a valid app id")
+    }
+    // Restricted so the name goes into the string resources without XML or Android escaping.
+    if (!(appName ==~ /[A-Za-z0-9][A-Za-z0-9 ._-]*/)) {
+        throw new GradleException("codeck.properties: codeck.appName '${appName}' may only use letters, digits, space, '.', '_' and '-'")
+    }
+
+    android.defaultConfig.applicationId = appId
+
+    // DroidDeck translates app_name, and a translated value beats an override of the default one, so the name is
+    // overridden in every values folder that defines it. Build type source sets outrank main for each qualifier.
+    def overrideRoot = layout.buildDirectory.dir('generated/codeck/res').get().asFile
+    def translatedFolders = file('src/main/res').listFiles()
+        .findAll { it.isDirectory() && it.name.startsWith('values') }
+        .findAll { def strings = new File(it, 'strings.xml'); strings.isFile() && strings.text.contains('name="app_name"') }
+    translatedFolders.each { folder ->
+        def out = new File(overrideRoot, "${folder.name}/codeck_name.xml")
+        out.parentFile.mkdirs()
+        out.text = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">${appName}</string>
+</resources>
+"""
+    }
+    android.sourceSets.debug.res.srcDirs += overrideRoot
+    android.sourceSets.release.res.srcDirs += overrideRoot
+}
