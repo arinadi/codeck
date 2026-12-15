@@ -1088,6 +1088,13 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
             @Suppress("DEPRECATION")
             val fitted = (view.systemUiVisibility and View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN) == 0
             if (Build.VERSION.SDK_INT >= 30) windowKeyboard = if (fitted) insets.getInsets(android.view.WindowInsets.Type.ime()).bottom else 0
+            if (Build.VERSION.SDK_INT >= 30) {
+                val keyboard = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                if (keyboard != imeHeight) {
+                    imeHeight = keyboard
+                    uiHandler.post { applyUnfoldedControls() }
+                }
+            }
             view.onApplyWindowInsets(insets)
         }
         surfaceView = SurfaceView(this)
@@ -1317,6 +1324,20 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
 
     /** The keyboard's height in pixels: while this window fits the system bars, Compose inside it sees no keyboard. */
     private var windowKeyboard by androidx.compose.runtime.mutableIntStateOf(0)
+
+    /** The Android keyboard's height from the bottom of this window, whether or not the window fits the system bars. */
+    private var imeHeight = 0
+
+    /** The session view's height while a Desktop session makes room for the Android keyboard; null when it does not. */
+    private var keyboardViewHeight: Int? = null
+
+    /** The part of the session root's content the Android keyboard covers. */
+    private fun keyboardCover(): Int {
+        if (imeHeight <= 0) return 0
+        val origin = IntArray(2).also { sessionRoot.getLocationInWindow(it) }
+        val contentBottom = origin[1] + sessionRoot.height - sessionRoot.paddingBottom
+        return (contentBottom - (window.decorView.height - imeHeight)).coerceAtLeast(0)
+    }
 
     private fun createSessionOverlay(): ComposeView = ComposeView(this).apply {
         isFocusable = true
@@ -3540,7 +3561,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
         }
         return if (SessionState.followScreen)
             com.droiddeck.launcher.session.SessionDisplay.followSize(width, height, controlsBelowWanted(), SessionState.followScale)
-        else if (glassesScreen == null) outputSize() else null
+        else if (glassesScreen == null) outputSize().let { fixed ->
+            if (keyboardViewHeight == height) com.droiddeck.launcher.session.KeyboardResize.fixedOutput(fixed, rootContentHeight(), height)
+            else fixed
+        } else null
     }
 
     /** These editors draw in this window, which the immersive view hides, so they open after leaving it. */
@@ -5669,13 +5693,19 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback, com.droidde
             steamMatchesPanel() -> SessionDisplay.STEAM_CONTROLS_ASPECT
             else -> outputSize().let { it.first.toFloat() / it.second.coerceAtLeast(1) }
         }
+        // Controls below the game already take the bottom of the screen; the keyboard then covers those, not the game.
+        keyboardViewHeight = if (wanted) null
+            else com.droiddeck.launcher.session.KeyboardResize.visibleHeight(SessionState.mode == SessionService.MODE_DESKTOP, height, keyboardCover())
         val gameHeight = if (wanted) com.droiddeck.launcher.session.SessionDisplay.unfoldedGameHeight(width, height, aspect = outputAspect)
-            else FrameLayout.LayoutParams.MATCH_PARENT
+            else keyboardViewHeight ?: FrameLayout.LayoutParams.MATCH_PARENT
         val params = surfaceView.layoutParams as FrameLayout.LayoutParams
         if (params.height != gameHeight) {
             surfaceView.layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, gameHeight, Gravity.TOP)
-            Log.i(TAG, if (wanted) "unfolded controls: game ${width}x$gameHeight, controls ${width}x${height - gameHeight}"
-                else "unfolded controls: game full screen")
+            Log.i(TAG, when {
+                wanted -> "unfolded controls: game ${width}x$gameHeight, controls ${width}x${height - gameHeight}"
+                keyboardViewHeight != null -> "android keyboard: desktop ${width}x$gameHeight above it"
+                else -> "unfolded controls: game full screen"
+            })
         }
         val portrait = !com.droiddeck.launcher.session.SessionDisplay.foldable(this)
         val kit = com.droiddeck.launcher.input.PadKit.forOverlay(this, primaryInputLayout)
