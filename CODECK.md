@@ -28,9 +28,18 @@ The Kotlin package `com.droiddeck.launcher` is not renamed: Android only needs a
 
 ## Building
 
-Codeck builds on GitHub Actions with DroidDeck's own workflows. On the `codeck` branch start them by hand:
+Codeck builds on GitHub Actions with DroidDeck's own workflows. `codeck` is the default branch of the fork, and
+`.github/workflows/codeck-release.yml` does two things:
+
+- a push to `codeck` starts Build APK on it (DroidDeck's `build.yml` only builds `main` by itself);
+- when that build succeeds, its APK is published as a GitHub Release, `Codeck-<versionName>-<commit>.apk`, and only the
+  newest five Codeck releases are kept.
+
+Its release step depends on `codeck` staying the default branch: GitHub reads `workflow_run` triggers from the default
+branch only. The APK is signed with DroidDeck's public test key (`keystore/testkey.p12`).
+
+Unit tests are still started by hand:
 
 ```bash
-gh workflow run build.yml --ref codeck
 gh workflow run unit-tests.yml --ref codeck
 ```

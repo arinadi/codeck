@@ -1,0 +1,83 @@
+name: Codeck release
+
+# Codeck only: DroidDeck's build.yml builds on push to main, so a push to codeck starts it here instead, and its APK is
+# published as a GitHub Release. Kept in its own file so build.yml stays identical to DroidDeck's.
+on:
+  push:
+    branches: [ codeck ]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - '.gitignore'
+  # GitHub reads workflow_run triggers from the default branch only, so codeck must be the default branch.
+  workflow_run:
+    workflows: [ Build APK ]
+    types: [ completed ]
+    branches: [ codeck ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # A dispatch made with GITHUB_TOKEN still starts a run, unlike other events it causes.
+      - name: Start Build APK on codeck
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref codeck
+
+  release:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          sparse-checkout: app/build.gradle
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: droiddeck-apk
+          path: apk
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Publish the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(apk/*.apk)
+          [ ${#apks[@]} = 1 ] || { echo "::error::expected one apk, found ${#apks[@]}"; exit 1; }
+          version=$(sed -n 's/^ *versionName "\(.*\)"$/\1/p' app/build.gradle)
+          [ -n "$version" ] || { echo "::error::no versionName in app/build.gradle"; exit 1; }
+          short=${SHA:0:7}
+          tag="codeck-$version-$short"
+          # A rerun of the same build must not fail or publish twice.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "$tag already released"; exit 0
+          fi
+          file="Codeck-$version-$short.apk"
+          mv "${apks[0]}" "$file"
+          gh release create "$tag" "$file" --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest \
+            --title "Codeck $version ($short)" \
+            --notes "Built from $SHA by $RUN_URL. Signed with DroidDeck's public test key."
+          # Keep the newest five Codeck releases; only tags this workflow made are touched.
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("codeck-"))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' |
+          while read -r old; do
+            gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done
